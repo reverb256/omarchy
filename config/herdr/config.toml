@@ -1,4 +1,3 @@
-onboarding = false
 # Mirrors the Omarchy tmux config in config/tmux/tmux.conf
 # tmux session -> herdr workspace, tmux window -> herdr tab, tmux pane -> herdr pane
 
@@ -110,7 +109,6 @@ show_agent_labels_on_pane_borders = true
 # and it resolves on the server so remote sessions name the remote host.
 window_title = "{hostname}: {workspace}"
 
-
 # tmux drew single-line dividers between adjacent panes and no outer frame
 pane_gaps = false
 pane_outer_borders = false
@@ -143,7 +141,6 @@ interval_seconds = 5
 
 [[ui.tab_bar_right]]
 type = "hostname"
-
 
 [update]
 # pacman installs and updates herdr. Its own check would tell you to run
