@@ -1,3 +1,4 @@
+onboarding = false
 # Mirrors the Omarchy tmux config in config/tmux/tmux.conf
 # tmux session -> herdr workspace, tmux window -> herdr tab, tmux pane -> herdr pane
 
@@ -33,7 +34,8 @@ split_horizontal = ["prefix+h", "alt+enter"]
 split_vertical = ["prefix+v", "alt+shift+enter"]
 close_pane = ["prefix+x", "alt+esc"]
 zoom = "prefix+z"
-last_pane = "prefix+;"
+# prefix+tab is the global back-and-forth ping-pong; prefix+; stays for muscle memory.
+last_pane = ["prefix+tab", "prefix+;"]
 
 focus_pane_left = "ctrl+alt+left"
 focus_pane_down = "ctrl+alt+down"
@@ -48,8 +50,9 @@ resize_pane_down = "ctrl+alt+shift+down"
 resize_pane_up = "ctrl+alt+shift+up"
 resize_pane_right = "ctrl+alt+shift+right"
 
-# No tmux equivalent; herdr's default prefix+shift+p is taken by previous session
-rename_pane = "prefix+shift+o"
+# No tmux equivalent; herdr's default prefix+shift+p is taken by previous session.
+# prefix+shift+o is the worktree open chord, so rename_pane moves to prefix+o.
+rename_pane = "prefix+o"
 
 # Windows -> tabs
 new_tab = "prefix+c"
@@ -66,12 +69,47 @@ move_tab_next = "alt+shift+right"
 # Sessions -> workspaces
 new_workspace = "prefix+shift+c"
 rename_workspace = "prefix+shift+r"
-close_workspace = "prefix+shift+k"
+# prefix+shift+k is the worktree remove chord, so close_workspace moves to prefix+shift+x.
+close_workspace = "prefix+shift+x"
 previous_workspace = ["prefix+shift+p", "alt+up"]
 next_workspace = ["prefix+shift+n", "alt+down"]
 
+# Jump straight to a workspace by position. With Pinned Top-N this makes the
+# top nine pinned projects fixed spatial hotkeys that never drift.
+switch_workspace = "prefix+shift+1..9"
+
+# Focus an agent by number.
+focus_agent = "prefix+alt+1..9"
+
+# Fuzzy go-to across workspaces, tabs, and agents.
+goto = "prefix+g"
+
+# Dump the whole pane scrollback into $EDITOR.
+edit_scrollback = "prefix+e"
+
+# Native Git worktree lifecycle.
+new_worktree = "prefix+shift+g"
+open_worktree = "prefix+shift+o"
+remove_worktree = "prefix+shift+k"
+
 [ui]
 accent = "blue"
+
+# Status Lights: symbol glyphs that stay readable in monochrome, and a compact
+# rail that keeps the live lights visible when the sidebar is collapsed.
+status_indicators = "symbols"
+sidebar_collapsed_mode = "compact"
+sidebar_min_width = 20
+sidebar_max_width = 38
+
+# Paint the detected agent name on the split pane border.
+show_agent_labels_on_pane_borders = true
+
+# set -g set-titles on / set -g set-titles-string '#h:#W', where tmux's #W was
+# the basename of the pane cwd. This is what Hyprland shows in the group bar,
+# and it resolves on the server so remote sessions name the remote host.
+window_title = "{hostname}: {workspace}"
+
 
 # tmux drew single-line dividers between adjacent panes and no outer frame
 pane_gaps = false
@@ -89,15 +127,171 @@ prompt_new_tab_name = false
 # set -g mouse on
 mouse_capture = true
 
-# status-right had the zoom flag followed by #h
-tab_bar_right = [{ type = "zoom" }, { type = "hostname" }]
+# status-right had the zoom flag followed by #h. The live Status Lights HUD is a
+# third entry: it prints the fleet counters (blocked / unseen done / working).
+#
+# The plugin checkout lives under ~/.config/herdr/plugins/github-installations/,
+# whose revision directory changes on every plugin update, so the HUD resolves the
+# checkout through a stable path instead of hardcoding a revision.
+[[ui.tab_bar_right]]
+type = "zoom"
 
-# set -g set-titles on / set -g set-titles-string '#h:#W', where tmux's #W was
-# the basename of the pane cwd. This is what Hyprland shows in the group bar,
-# and it resolves on the server so remote sessions name the remote host.
-window_title = "{hostname}: {workspace}"
+[[ui.tab_bar_right]]
+type = "command"
+command = "python3 \"$(ls -1t ~/.config/herdr/plugins/installed/pi.attention-spaces/*/checkout/status_lights.py 2>/dev/null | head -1)\" --hud"
+interval_seconds = 5
+
+[[ui.tab_bar_right]]
+type = "hostname"
+
 
 [update]
 # pacman installs and updates herdr. Its own check would tell you to run
 # `herdr update`, which can't replace the packaged /usr/bin/herdr.
 version_check = false
+
+# ---------------------------------------------------------------------------
+# Status Lights sidebar anatomy.
+#
+# Row 1 carries the $pin star and the $car viewer badge beside the workspace
+# name. Row 2 is the branch + git_status badge. Row 3 is the $pin_break
+# divider, which Herdr collapses to zero height on every workspace except the
+# last pinned one.
+#
+# Token styles must be strict #RGB/#RRGGBB hex - named colors are rejected.
+# state_icon and git_status reject `rules = [...]`; apply direct fg/bold/dim to
+# git_status and reserve conditional rules for text and custom $tokens.
+# ---------------------------------------------------------------------------
+[ui.sidebar.spaces]
+row_gap = 0
+rows = [
+  ["state_icon", { token = "$pin", fg = "#ffd166", bold = true }, { token = "$car", fg = "#ffd166", bold = true }, "workspace"],
+  ["branch", { token = "git_status", fg = "#ffd166", bold = true }],
+  [{ token = "$pin_break", fg = "#18e0e6", dim = true }],
+]
+
+[ui.sidebar.agents]
+row_gap = 0
+rows = [["state_icon", "machine", "workspace", "tab"], ["agent"]]
+
+[ui.sidebar.agents.rows_by_agent]
+claude = [
+  ["state_icon", "machine", "workspace", "tab"],
+  [{ token = "terminal_title_stripped", fg = "#9fadb8" }],
+  ["agent"],
+]
+
+# ---------------------------------------------------------------------------
+# [[keys.command]] popup pack.
+#
+# Runtime types: popup (floating overlay, vanishes on exit), pane (a real split),
+# shell (no UI, fire-and-forget), plugin_action (delegates to a Herdr plugin).
+#
+# Popups spawn with cwd = None, so every repo-aware command starts with
+# cd "${HERDR_ACTIVE_PANE_CWD:-$HOME}". The $HOME fallback keeps a pane with no
+# reported CWD from erroring out.
+#
+# Every command string here is POSIX /bin/sh - clean: no <(...), no [[ ]], no
+# $(( - because /bin/sh is dash on Debian/Ubuntu and a bashism fails silently
+# (the popup flashes open for 50 ms and closes). Validated with /bin/sh -n.
+# ---------------------------------------------------------------------------
+
+# Attention jumper: only blocked and unseen-done agents, joined with the
+# workspace label so fzf shows readable project names.
+#
+# NOTE: 0.9.5 wraps CLI JSON as {"id":...,"result":{...}}, so the payload lives
+# under .result.workspaces / .result.agents - not at the top level.
+[[keys.command]]
+key = "prefix+a"
+type = "popup"
+width = "72%"
+height = "55%"
+command = '''
+list=$({ herdr workspace list; herdr agent list; } | jq -rs '(.[0].result.workspaces // [] | map({(.workspace_id): (.label // .workspace_id)}) | add // {}) as $ws |
+  (.[1].result.agents // [])
+  | map(select(.agent_status == "blocked" or .agent_status == "done"))
+  | sort_by((if .agent_status == "blocked" then 0 else 1 end), -(.state_change_seq // 0))
+  | .[]
+  | "\(.pane_id)\t[\(.agent_status | ascii_upcase)]\t\($ws[.workspace_id] // .workspace_id)\t\(.agent // "agent")"')
+if [ -z "$list" ]; then
+  printf "All quiet: zero blocked or unseen done agents.\n"
+  sleep 1
+  exit 0
+fi
+pick=$(printf "%s\n" "$list" | fzf --reverse --with-nth=2.. --delimiter='\t' --prompt="Attention > ")
+[ -n "$pick" ] && herdr agent focus "$(printf "%s" "$pick" | cut -f1)"
+'''
+
+[[keys.command]]
+key = "prefix+l"
+type = "popup"
+width = "88%"
+height = "86%"
+command = 'cd "${HERDR_ACTIVE_PANE_CWD:-$HOME}" && exec lazygit'
+
+# Modal ripgrep + fzf preview.
+[[keys.command]]
+key = "prefix+f"
+type = "popup"
+width = "84%"
+height = "78%"
+command = 'cd "${HERDR_ACTIVE_PANE_CWD:-$HOME}" && rg --line-number --no-heading --color=always "" | fzf --ansi --reverse --delimiter=: --preview "sed -n "{2,+24p" {1}"'
+
+# Force an immediate Status Lights sweep.
+#
+# 0.9.5 has no plugin/action field on a keys.command entry - those are rejected as
+# unknown config keys. A plugin_action carries a `command` string instead, and
+# the plugin's action id goes to `herdr plugin action invoke`.
+[[keys.command]]
+key = "prefix+shift+s"
+type = "plugin_action"
+command = "herdr plugin action invoke sweep --plugin pi.attention-spaces"
+
+# Pin or unpin the focused workspace. Omarchy's prefix+shift+p is
+# previous_workspace, so the toggle lives on prefix+shift+i.
+[[keys.command]]
+key = "prefix+shift+i"
+type = "plugin_action"
+command = "herdr plugin action invoke toggle_pin --plugin pi.attention-spaces"
+
+# ---------------------------------------------------------------------------
+# Native Git worktrees.
+#
+# The worktree root is ~/Work/worktrees - the ONE canonical root on this fleet.
+# Keep checkouts out of the repo tree so watchers (TS/ESLint/Vite/ripgrep) never
+# index a sibling checkout's source files.
+# ---------------------------------------------------------------------------
+[worktrees]
+directory = "/home/j_kro/Work/worktrees"
+
+# ---------------------------------------------------------------------------
+# Session restore + SSH federation.
+# ---------------------------------------------------------------------------
+[session]
+# Resume native agent conversations after a server restart.
+resume_agents_on_restore = true
+
+# Stagger agent restores so 30+ restored sessions do not thundering-herd the CPU.
+# NOTE: herdr cannot hot-reload this key on a running server - it raises a
+# partial-reload warning whose banner never expires. Uncomment only right before
+# a planned full restart.
+# startup_per_agent_delay_ms = 500
+
+[remote]
+# Let Herdr inject fallback ServerAliveInterval and per-attach OpenSSH
+# control sockets so NAT idle timeouts stop dropping remote sessions.
+manage_ssh_config = true
+
+# ---------------------------------------------------------------------------
+# Toasts: Status Lights notifications land bottom-right.
+# ---------------------------------------------------------------------------
+[ui.toast]
+delivery = "herdr"
+delay_seconds = 1
+
+[ui.toast.herdr]
+position = "bottom-right"
+
+# 10 MB per-pane scrollback budget (matches Ghostty default).
+[advanced]
+scrollback_limit_bytes = 10000000
